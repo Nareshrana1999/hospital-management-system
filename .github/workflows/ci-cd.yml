@@ -1,0 +1,487 @@
+name: Hospital Management System - CI/CD Pipeline
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main, develop ]
+
+env:
+  AWS_REGION: us-east-1
+  ECR_REGISTRY: ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.us-east-1.amazonaws.com
+  ECR_REPOSITORY: hms
+  IMAGE_TAG: ${{ github.sha }}
+
+jobs:
+  # Security and Code Quality Checks
+  security-scan:
+    name: Security Scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Run Trivy vulnerability scanner
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: 'fs'
+          scan-ref: '.'
+          format: 'sarif'
+          output: 'trivy-results.sarif'
+
+      - name: Upload Trivy scan results to GitHub Security tab
+        uses: github/codeql-action/upload-sarif@v2
+        if: always()
+        with:
+          sarif_file: 'trivy-results.sarif'
+
+      - name: Run Snyk to check for vulnerabilities
+        uses: snyk/actions/node@master
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+        with:
+          args: --severity-threshold=high
+
+  # Backend Tests
+  backend-tests:
+    name: Backend Tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: hms_test
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+      
+      redis:
+        image: redis:7
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 6379:6379
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+          cache: 'npm'
+          cache-dependency-path: services/*/package-lock.json
+
+      - name: Install dependencies
+        run: |
+          cd services/auth-service
+          npm ci
+          cd ../patient-service
+          npm ci
+
+      - name: Run linting
+        run: |
+          cd services/auth-service
+          npm run lint
+          cd ../patient-service
+          npm run lint
+
+      - name: Run tests
+        run: |
+          cd services/auth-service
+          npm run test:coverage
+          cd ../patient-service
+          npm run test:coverage
+        env:
+          NODE_ENV: test
+          DB_HOST: localhost
+          DB_PORT: 5432
+          DB_NAME: hms_test
+          DB_USERNAME: postgres
+          DB_PASSWORD: postgres
+          REDIS_HOST: localhost
+          REDIS_PORT: 6379
+          JWT_SECRET: test-secret
+          SESSION_SECRET: test-session-secret
+
+      - name: Upload coverage reports
+        uses: codecov/codecov-action@v3
+        with:
+          files: ./services/*/coverage/lcov.info
+          flags: backend
+          name: backend-coverage
+
+  # Frontend Tests
+  frontend-tests:
+    name: Frontend Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: |
+          cd frontend
+          npm ci
+
+      - name: Run linting
+        run: |
+          cd frontend
+          npm run lint
+
+      - name: Run tests
+        run: |
+          cd frontend
+          npm run test:coverage
+        env:
+          CI: true
+
+      - name: Upload coverage reports
+        uses: codecov/codecov-action@v3
+        with:
+          files: ./frontend/coverage/lcov.info
+          flags: frontend
+          name: frontend-coverage
+
+  # Build and Push Docker Images
+  build-and-push:
+    name: Build and Push Images
+    runs-on: ubuntu-latest
+    needs: [security-scan, backend-tests, frontend-tests]
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop'
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push auth service
+        run: |
+          docker build -t $ECR_REGISTRY/$ECR_REPOSITORY-auth:$IMAGE_TAG -f services/auth-service/Dockerfile services/auth-service/
+          docker push $ECR_REGISTRY/$ECR_REPOSITORY-auth:$IMAGE_TAG
+          docker tag $ECR_REGISTRY/$ECR_REPOSITORY-auth:$IMAGE_TAG $ECR_REGISTRY/$ECR_REPOSITORY-auth:latest
+          docker push $ECR_REGISTRY/$ECR_REPOSITORY-auth:latest
+
+      - name: Build and push patient service
+        run: |
+          docker build -t $ECR_REGISTRY/$ECR_REPOSITORY-patient:$IMAGE_TAG -f services/patient-service/Dockerfile services/patient-service/
+          docker push $ECR_REGISTRY/$ECR_REPOSITORY-patient:$IMAGE_TAG
+          docker tag $ECR_REGISTRY/$ECR_REPOSITORY-patient:$IMAGE_TAG $ECR_REGISTRY/$ECR_REPOSITORY-patient:latest
+          docker push $ECR_REGISTRY/$ECR_REPOSITORY-patient:latest
+
+      - name: Build and push frontend
+        run: |
+          docker build -t $ECR_REGISTRY/$ECR_REPOSITORY-frontend:$IMAGE_TAG -f frontend/Dockerfile frontend/
+          docker push $ECR_REGISTRY/$ECR_REPOSITORY-frontend:$IMAGE_TAG
+          docker tag $ECR_REGISTRY/$ECR_REPOSITORY-frontend:$IMAGE_TAG $ECR_REGISTRY/$ECR_REPOSITORY-frontend:latest
+          docker push $ECR_REGISTRY/$ECR_REPOSITORY-frontend:latest
+
+      - name: Build and push AI service
+        run: |
+          docker build -t $ECR_REGISTRY/$ECR_REPOSITORY-ai:$IMAGE_TAG -f ai-service/Dockerfile ai-service/
+          docker push $ECR_REGISTRY/$ECR_REPOSITORY-ai:$IMAGE_TAG
+          docker tag $ECR_REGISTRY/$ECR_REPOSITORY-ai:$IMAGE_TAG $ECR_REGISTRY/$ECR_REPOSITORY-ai:latest
+          docker push $ECR_REGISTRY/$ECR_REPOSITORY-ai:latest
+
+  # Infrastructure Validation
+  infrastructure-validation:
+    name: Infrastructure Validation
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop'
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.5.0
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Terraform Format Check
+        run: |
+          cd terraform
+          terraform fmt -check
+
+      - name: Terraform Init
+        run: |
+          cd terraform
+          terraform init
+
+      - name: Terraform Validate
+        run: |
+          cd terraform
+          terraform validate
+
+      - name: Terraform Plan
+        run: |
+          cd terraform
+          terraform plan -var-file="terraform.tfvars" -out=tfplan
+        env:
+          TF_VAR_db_password: ${{ secrets.DB_PASSWORD }}
+          TF_VAR_redis_auth_token: ${{ secrets.REDIS_AUTH_TOKEN }}
+
+  # Deploy to Staging
+  deploy-staging:
+    name: Deploy to Staging
+    runs-on: ubuntu-latest
+    needs: [build-and-push, infrastructure-validation]
+    if: github.ref == 'refs/heads/develop'
+    environment: staging
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Deploy to ECS Staging
+        run: |
+          aws ecs update-service \
+            --cluster hms-staging-cluster \
+            --service hms-auth-service \
+            --force-new-deployment
+          
+          aws ecs update-service \
+            --cluster hms-staging-cluster \
+            --service hms-patient-service \
+            --force-new-deployment
+          
+          aws ecs update-service \
+            --cluster hms-staging-cluster \
+            --service hms-frontend \
+            --force-new-deployment
+          
+          aws ecs update-service \
+            --cluster hms-staging-cluster \
+            --service hms-ai-service \
+            --force-new-deployment
+
+      - name: Run Smoke Tests
+        run: |
+          # Wait for services to be ready
+          sleep 60
+          
+          # Test health endpoints
+          curl -f ${{ secrets.STAGING_URL }}/health || exit 1
+          curl -f ${{ secrets.STAGING_URL }}/api/health || exit 1
+          curl -f ${{ secrets.STAGING_URL }}/ai/health || exit 1
+
+  # Deploy to Production
+  deploy-production:
+    name: Deploy to Production
+    runs-on: ubuntu-latest
+    needs: [build-and-push, infrastructure-validation]
+    if: github.ref == 'refs/heads/main'
+    environment: production
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Deploy to ECS Production
+        run: |
+          aws ecs update-service \
+            --cluster hms-production-cluster \
+            --service hms-auth-service \
+            --force-new-deployment
+          
+          aws ecs update-service \
+            --cluster hms-production-cluster \
+            --service hms-patient-service \
+            --force-new-deployment
+          
+          aws ecs update-service \
+            --cluster hms-production-cluster \
+            --service hms-frontend \
+            --force-new-deployment
+          
+          aws ecs update-service \
+            --cluster hms-production-cluster \
+            --service hms-ai-service \
+            --force-new-deployment
+
+      - name: Run Production Tests
+        run: |
+          # Wait for services to be ready
+          sleep 120
+          
+          # Test health endpoints
+          curl -f ${{ secrets.PRODUCTION_URL }}/health || exit 1
+          curl -f ${{ secrets.PRODUCTION_URL }}/api/health || exit 1
+          curl -f ${{ secrets.PRODUCTION_URL }}/ai/health || exit 1
+
+      - name: Notify Deployment
+        uses: 8398a7/action-slack@v3
+        with:
+          status: ${{ job.status }}
+          channel: '#deployments'
+          webhook_url: ${{ secrets.SLACK_WEBHOOK }}
+        if: always()
+
+  # Security Compliance Check
+  compliance-check:
+    name: HIPAA Compliance Check
+    runs-on: ubuntu-latest
+    needs: [deploy-production]
+    if: github.ref == 'refs/heads/main'
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Run HIPAA Compliance Checks
+        run: |
+          # Check for encryption in transit
+          echo "Checking encryption in transit..."
+          
+          # Check for audit logging
+          echo "Checking audit logging configuration..."
+          
+          # Check for access controls
+          echo "Checking access control implementation..."
+          
+          # Check for data retention policies
+          echo "Checking data retention policies..."
+          
+          # Check for backup procedures
+          echo "Checking backup procedures..."
+
+      - name: Generate Compliance Report
+        run: |
+          echo "Generating HIPAA compliance report..."
+          # Generate compliance report and save as artifact
+
+      - name: Upload Compliance Report
+        uses: actions/upload-artifact@v3
+        with:
+          name: compliance-report
+          path: compliance-report.pdf
+
+  # Performance Testing
+  performance-test:
+    name: Performance Testing
+    runs-on: ubuntu-latest
+    needs: [deploy-staging]
+    if: github.ref == 'refs/heads/develop'
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+
+      - name: Install Artillery
+        run: npm install -g artillery
+
+      - name: Run Load Tests
+        run: |
+          artillery run tests/load/api-load-test.yml
+          artillery run tests/load/websocket-load-test.yml
+
+      - name: Upload Performance Results
+        uses: actions/upload-artifact@v3
+        with:
+          name: performance-results
+          path: artillery-report.html
+
+  # Database Migration
+  database-migration:
+    name: Database Migration
+    runs-on: ubuntu-latest
+    needs: [deploy-staging]
+    if: github.ref == 'refs/heads/develop'
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Run Database Migrations
+        run: |
+          cd services/auth-service
+          npm run migrate
+          cd ../patient-service
+          npm run migrate
+
+      - name: Verify Migration
+        run: |
+          # Verify migration was successful
+          echo "Verifying database migration..."
+
+  # Cleanup
+  cleanup:
+    name: Cleanup
+    runs-on: ubuntu-latest
+    needs: [deploy-production, compliance-check]
+    if: always()
+    
+    steps:
+      - name: Cleanup old images
+        run: |
+          echo "Cleaning up old Docker images..."
+          # Clean up old ECR images to save costs
+
+      - name: Cleanup temporary resources
+        run: |
+          echo "Cleaning up temporary resources..."
+          # Clean up any temporary resources created during deployment

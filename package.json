@@ -1,0 +1,33 @@
+{
+  "name": "hospital-management-system",
+  "version": "1.0.0",
+  "description": "Complete Hospital Management System with AI/ML capabilities",
+  "scripts": {
+    "start": "docker-compose -f docker-compose.dev.yml up -d",
+    "stop": "docker-compose -f docker-compose.dev.yml down",
+    "restart": "docker-compose -f docker-compose.dev.yml restart",
+    "logs": "docker-compose -f docker-compose.dev.yml logs -f",
+    "status": "docker-compose -f docker-compose.dev.yml ps",
+    "build": "docker-compose -f docker-compose.dev.yml build",
+    "clean": "docker-compose -f docker-compose.dev.yml down -v --remove-orphans",
+    "dev:backend": "cd backend && npm install && npm run dev",
+    "dev:frontend": "cd frontend && npm install && npm start",
+    "dev:ai": "cd ai-service && pip install -r requirements.txt && python app.py",
+    "install:all": "npm run install:backend && npm run install:frontend && npm run install:ai",
+    "install:backend": "cd backend && npm install",
+    "install:frontend": "cd frontend && npm install",
+    "install:ai": "cd ai-service && pip install -r requirements.txt"
+  },
+  "keywords": [
+    "hospital",
+    "management",
+    "healthcare",
+    "ai",
+    "ml",
+    "hipaa",
+    "ehr",
+    "emr"
+  ],
+  "author": "Hospital Management System Team",
+  "license": "MIT"
+}

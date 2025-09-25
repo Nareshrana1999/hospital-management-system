@@ -1,0 +1,80 @@
+# Hospital Management System - Terraform Variables Example
+# Copy this file to terraform.tfvars and update the values
+
+# AWS Configuration
+aws_region = "us-east-1"
+environment = "dev"
+project_name = "hms"
+domain_name = "hms.example.com"
+
+# Database Configuration
+rds_instance_class = "db.t3.micro"
+db_password = "YourSecurePassword123!"
+
+# Redis Configuration
+redis_node_type = "cache.t3.micro"
+redis_auth_token = "YourRedisAuthToken123!"
+
+# Kafka Configuration
+kafka_instance_type = "kafka.t3.small"
+kafka_number_of_brokers = 3
+kafka_storage_size = 100
+
+# Security Configuration
+enable_deletion_protection = false
+enable_encryption = true
+multi_az = false
+enable_automatic_failover = true
+
+# Monitoring Configuration
+enable_performance_insights = true
+monitoring_interval = 60
+log_retention_days = 30
+enable_vpc_flow_logs = true
+enable_container_insights = true
+
+# Auto Scaling Configuration
+desired_capacity = 2
+max_capacity = 10
+min_capacity = 1
+cpu_threshold = 70
+memory_threshold = 80
+scale_up_cooldown = 300
+scale_down_cooldown = 300
+
+# Security Services
+enable_waf = true
+enable_shield = false
+enable_guardduty = true
+enable_config = true
+enable_cloudtrail = true
+
+# Notification Configuration
+notification_email = "admin@example.com"
+enable_sns = true
+enable_ses = false
+ses_region = "us-east-1"
+enable_sqs = true
+
+# SQS Configuration
+queue_visibility_timeout = 30
+message_retention_seconds = 1209600
+dead_letter_max_receive_count = 3
+
+# Network Configuration
+allowed_cidr_blocks = ["0.0.0.0/0"]
+
+# SSL Configuration
+ssl_policy = "ELBSecurityPolicy-TLS-1-2-2017-01"
+
+# Health Check Configuration
+health_check_grace_period = 300
+
+# Additional Tags
+tags = {
+  Owner       = "Hospital IT Team"
+  CostCenter  = "IT-001"
+  Project     = "Hospital Management System"
+  Compliance  = "HIPAA"
+  Environment = "Development"
+}
